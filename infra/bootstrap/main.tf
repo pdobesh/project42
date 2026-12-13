@@ -3,11 +3,12 @@
 #   - S3 bucket for remote state (native S3 locking, no DynamoDB)
 #   - GitHub Actions OIDC identity provider
 #   - two IAM roles: read-only "plan" (pull requests) and "apply" (environment "infra")
+#   - the k3s node's IAM role and instance profile (SSM only), so CI needs no IAM writes
 #   - a monthly cost budget with an e-mail alert
 # Its own state stays local (gitignored). Losing it is not fatal: everything can be imported.
 
 terraform {
-  required_version = ">= 1.10"
+  required_version = "~> 1.10"
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -162,7 +163,9 @@ data "aws_iam_policy_document" "trust_apply" {
 
 # ---------------------------------------------------------------- shared: state access
 
-data "aws_iam_policy_document" "state_rw" {
+# Plan runs code from pull request branches, so it may read state and take the lock,
+# but never write the state itself.
+data "aws_iam_policy_document" "state_plan" {
   statement {
     sid       = "ListStateBucket"
     actions   = ["s3:ListBucket"]
@@ -173,12 +176,65 @@ data "aws_iam_policy_document" "state_rw" {
       values   = ["${local.state_prefix}*"]
     }
   }
-  # Plan also needs write: native locking creates and deletes a .tflock object.
   statement {
-    sid       = "ReadWriteStateObjects"
+    sid       = "ReadState"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.state.arn}/${local.state_prefix}*"]
+  }
+  # Native S3 locking creates and deletes <key>.tflock next to the state.
+  statement {
+    sid       = "LockOnly"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.state.arn}/${local.state_prefix}*.tflock"]
+  }
+}
+
+data "aws_iam_policy_document" "state_apply" {
+  statement {
+    sid       = "ListStateBucket"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.state.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["${local.state_prefix}*"]
+    }
+  }
+  statement {
+    sid       = "ReadWriteState"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = ["${aws_s3_bucket.state.arn}/${local.state_prefix}*"]
   }
+}
+
+# ---------------------------------------------------------------- node role
+# Created here, not by CI: the apply role then needs no IAM write access at all,
+# so a compromised apply job cannot mint itself an admin role.
+
+data "aws_iam_policy_document" "trust_ec2" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["ec2.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "node" {
+  name               = "${var.project}-node"
+  description        = "k3s node: SSM Session Manager only"
+  assume_role_policy = data.aws_iam_policy_document.trust_ec2.json
+}
+
+resource "aws_iam_role_policy_attachment" "node_ssm" {
+  role       = aws_iam_role.node.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "node" {
+  name = "${var.project}-node"
+  role = aws_iam_role.node.name
 }
 
 # ---------------------------------------------------------------- plan role
@@ -198,16 +254,37 @@ resource "aws_iam_role_policy_attachment" "plan_readonly" {
 resource "aws_iam_role_policy" "plan_state" {
   name   = "terraform-state"
   role   = aws_iam_role.plan.id
-  policy = data.aws_iam_policy_document.state_rw.json
+  policy = data.aws_iam_policy_document.state_plan.json
 }
 
 # ---------------------------------------------------------------- apply role
 
+locals {
+  ec2_arn = "arn:${local.partition}:ec2:${var.region}:${local.account_id}"
+}
+
 data "aws_iam_policy_document" "apply" {
-  # EC2/VPC in the project region only.
+  # Only what infra/ needs: one VPC, one public subnet, routing, a security group,
+  # one instance. Reads come from ReadOnlyAccess. No snapshots, images, key pairs,
+  # elastic IPs or volume sharing.
   statement {
-    sid       = "Ec2InRegion"
-    actions   = ["ec2:*"]
+    sid = "NetworkInRegion"
+    actions = [
+      "ec2:CreateVpc", "ec2:DeleteVpc", "ec2:ModifyVpcAttribute",
+      "ec2:CreateSubnet", "ec2:DeleteSubnet", "ec2:ModifySubnetAttribute",
+      "ec2:CreateInternetGateway", "ec2:DeleteInternetGateway",
+      "ec2:AttachInternetGateway", "ec2:DetachInternetGateway",
+      "ec2:CreateRouteTable", "ec2:DeleteRouteTable",
+      "ec2:CreateRoute", "ec2:DeleteRoute", "ec2:ReplaceRoute",
+      "ec2:AssociateRouteTable", "ec2:DisassociateRouteTable",
+      "ec2:CreateSecurityGroup", "ec2:DeleteSecurityGroup",
+      "ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress",
+      "ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupEgress",
+      "ec2:ModifySecurityGroupRules",
+      "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+      "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+      "ec2:CreateTags", "ec2:DeleteTags",
+    ]
     resources = ["*"]
     condition {
       test     = "StringEquals"
@@ -216,39 +293,52 @@ data "aws_iam_policy_document" "apply" {
     }
   }
 
-  # IAM: only the node's role and instance profile, prefixed with the project name.
+  # RunInstances is authorized per resource it touches. The instance itself must be
+  # one of the allowed (cheap) types; the other resources need no type condition.
   statement {
-    sid = "NodeRoleAndProfile"
-    actions = [
-      "iam:CreateRole", "iam:DeleteRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy",
-      "iam:TagRole", "iam:UntagRole",
-      "iam:PutRolePolicy", "iam:DeleteRolePolicy",
-      "iam:CreateInstanceProfile", "iam:DeleteInstanceProfile",
-      "iam:AddRoleToInstanceProfile", "iam:RemoveRoleFromInstanceProfile",
-      "iam:TagInstanceProfile", "iam:UntagInstanceProfile",
-    ]
-    resources = [
-      "arn:${local.partition}:iam::${local.account_id}:role/${var.project}-node*",
-      "arn:${local.partition}:iam::${local.account_id}:instance-profile/${var.project}-node*",
-    ]
-  }
-
-  # The node may only get the SSM core managed policy (Session Manager access).
-  statement {
-    sid       = "AttachOnlySsmCore"
-    actions   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
-    resources = ["arn:${local.partition}:iam::${local.account_id}:role/${var.project}-node*"]
+    sid       = "RunAllowedInstanceTypes"
+    actions   = ["ec2:RunInstances"]
+    resources = ["${local.ec2_arn}:instance/*"]
     condition {
-      test     = "ArnEquals"
-      variable = "iam:PolicyARN"
-      values   = ["arn:${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"]
+      test     = "StringEquals"
+      variable = "ec2:InstanceType"
+      values   = var.allowed_instance_types
     }
   }
 
   statement {
+    sid     = "RunInstancesSupportingResources"
+    actions = ["ec2:RunInstances"]
+    resources = [
+      "arn:${local.partition}:ec2:${var.region}::image/*",
+      "${local.ec2_arn}:subnet/*",
+      "${local.ec2_arn}:network-interface/*",
+      "${local.ec2_arn}:security-group/*",
+      "${local.ec2_arn}:volume/*",
+    ]
+  }
+
+  statement {
+    sid = "ManageInstances"
+    actions = [
+      "ec2:TerminateInstances", "ec2:StartInstances", "ec2:StopInstances",
+      "ec2:ModifyInstanceAttribute", "ec2:ModifyInstanceMetadataOptions",
+      "ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation",
+      "ec2:DisassociateIamInstanceProfile",
+    ]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = [var.region]
+    }
+  }
+
+  # The only IAM permission: hand the pre-made node role to EC2.
+  statement {
     sid       = "PassNodeRoleToEc2"
     actions   = ["iam:PassRole"]
-    resources = ["arn:${local.partition}:iam::${local.account_id}:role/${var.project}-node*"]
+    resources = [aws_iam_role.node.arn]
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"
@@ -272,7 +362,7 @@ resource "aws_iam_role_policy_attachment" "apply_readonly" {
 resource "aws_iam_role_policy" "apply_state" {
   name   = "terraform-state"
   role   = aws_iam_role.apply.id
-  policy = data.aws_iam_policy_document.state_rw.json
+  policy = data.aws_iam_policy_document.state_apply.json
 }
 
 resource "aws_iam_role_policy" "apply_infra" {

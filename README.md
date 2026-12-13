@@ -15,7 +15,9 @@ digest and carries an SBOM and build provenance. A rollback is `git revert`.
 
 ```powershell
 cd app
-python -m venv ..\.venv; ..\.venv\Scripts\pip install -r requirements-dev.txt
+python -m venv ..\.venv
+..\.venv\Scripts\pip install --require-hashes -r requirements.txt
+..\.venv\Scripts\pip install -r requirements-dev.txt
 ..\.venv\Scripts\python -m pytest
 ```
 
@@ -41,8 +43,22 @@ terraform apply
 terraform output -raw gh_commands                # run the printed gh commands
 ```
 
-Then in GitHub: *Settings → Environments → New environment* `infra`, add yourself as a
-required reviewer. Only jobs in that environment can assume the apply role.
+Then in GitHub: *Settings → Environments → New environment* `infra`:
+- **Required reviewers:** yourself.
+- **Deployment branches and tags:** selected branches, only `main`.
+
+Only jobs in that environment can assume the apply role, so these two settings are what
+protects AWS write access. The apply role cannot write IAM and may launch only the
+instance types in `allowed_instance_types`.
+
+Do not rename the GitHub account or repository without updating the OIDC trust: the
+roles trust the name `owner/repo`, and a freed name can be registered by someone else.
+
+## Security review
+
+`.claude/agents/public-repo-security.md` is a read-only Claude Code subagent for this
+public repository. Run it before every push and after any change to workflows, `infra/`,
+`deploy/` or the Dockerfile: in Claude Code, ask it to *use the public-repo-security agent*.
 
 The bootstrap state stays local and gitignored. Keep `terraform.tfstate` somewhere safe,
 or re-import if lost.

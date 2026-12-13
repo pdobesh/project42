@@ -37,8 +37,10 @@ from prometheus_client import (
 log = logging.getLogger("service")
 
 KNOWN_PATHS = ("/health", "/metrics", "/work", "/debug/alloc")
-MAX_WORK_MS = 10_000
-MAX_ALLOC_MB = 4_096
+MAX_WORK_MS = 5_000
+MAX_ALLOC_MB = 4_096  # per request and in total
+MAX_BUSY = 64  # concurrent /work and /debug/alloc requests; probes are never limited
+SOCKET_TIMEOUT_S = 15  # idle or slow clients cannot hold a thread forever
 
 
 @dataclass
@@ -67,6 +69,9 @@ class State:
     registry: CollectorRegistry = field(default_factory=CollectorRegistry)
     ballast: list[bytearray] = field(default_factory=list)
     ballast_lock: threading.Lock = field(default_factory=threading.Lock)
+    busy: threading.BoundedSemaphore = field(
+        default_factory=lambda: threading.BoundedSemaphore(MAX_BUSY)
+    )
 
     def __post_init__(self) -> None:
         r = self.registry
@@ -91,6 +96,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "service"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    timeout = SOCKET_TIMEOUT_S
 
     @property
     def state(self) -> State:
@@ -132,6 +138,14 @@ class Handler(BaseHTTPRequestHandler):
             }.get(path)
             if route is None:
                 self._json(404, {"error": "not found"})
+            elif path in ("/work", "/debug/alloc"):
+                if not self.state.busy.acquire(blocking=False):
+                    self._json(503, {"error": "busy"})
+                    return
+                try:
+                    route(query)
+                finally:
+                    self.state.busy.release()
             else:
                 route(query)
         except Exception:  # never let a handler kill the thread silently
@@ -180,13 +194,19 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 < mb <= MAX_ALLOC_MB:
             self._json(400, {"error": f"mb must be between 1 and {MAX_ALLOC_MB}"})
             return
-        chunk = bytearray(mb * 1024 * 1024)
-        # Touch every page so the memory is really resident, not just reserved.
-        for i in range(0, len(chunk), 4096):
-            chunk[i] = 1
+        size = mb * 1024 * 1024
         with self.state.ballast_lock:
+            held = sum(len(b) for b in self.state.ballast)
+            if held + size > MAX_ALLOC_MB * 1024 * 1024:
+                self._json(409, {"error": f"would exceed {MAX_ALLOC_MB} MiB in total",
+                                 "held_mb": held // (1024 * 1024)})
+                return
+            chunk = bytearray(size)
+            # Touch every page so the memory is really resident, not just reserved.
+            for i in range(0, size, 4096):
+                chunk[i] = 1
             self.state.ballast.append(chunk)
-            total = sum(len(b) for b in self.state.ballast)
+            total = held + size
         self.state.ballast_bytes.set(total)
         self._json(200, {"allocated_mb": mb, "held_mb": total // (1024 * 1024)})
 

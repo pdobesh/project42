@@ -1,11 +1,14 @@
 import json
+import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 import pytest
 
+from service import main
 from service.main import Config, build_server
 
 
@@ -109,7 +112,7 @@ def test_work_default_latency_in_range(make_server):
     assert 20 <= json.loads(body)["worked_ms"] <= 200
 
 
-@pytest.mark.parametrize("q", ["ms=abc", "ms=-1", "ms=999999"])
+@pytest.mark.parametrize("q", ["ms=abc", "ms=-1", "ms=5001", "ms=999999"])
 def test_work_rejects_bad_input(make_server, q):
     _, url = make_server()
     assert get(f"{url}/work?{q}")[0] == 400
@@ -139,6 +142,41 @@ def test_alloc_holds_memory_when_hooks_on(make_server):
 def test_alloc_rejects_bad_input(make_server, q):
     _, url = make_server(drill_hooks=True)
     assert get(f"{url}/debug/alloc?{q}")[0] == 400
+
+
+def test_alloc_total_is_capped(make_server, monkeypatch):
+    monkeypatch.setattr(main, "MAX_ALLOC_MB", 3)
+    server, url = make_server(drill_hooks=True)
+    assert get(url + "/debug/alloc?mb=2")[0] == 200
+    status, _, body = get(url + "/debug/alloc?mb=2")
+    assert status == 409
+    assert json.loads(body)["held_mb"] == 2
+    assert sum(len(b) for b in server.state.ballast) == 2 * 1024 * 1024
+
+
+# -- overload protection ------------------------------------------------------
+
+def test_busy_limit_rejects_work_but_not_probes(make_server):
+    server, url = make_server(drill_hooks=True)
+    server.state.busy = threading.BoundedSemaphore(1)
+    assert server.state.busy.acquire(blocking=False)  # simulate one slow request
+    try:
+        assert get(url + "/work?ms=0")[0] == 503
+        assert get(url + "/debug/alloc?mb=1")[0] == 503
+        assert get(url + "/health")[0] == 200
+        assert get(url + "/metrics")[0] == 200
+    finally:
+        server.state.busy.release()
+    assert get(url + "/work?ms=0")[0] == 200
+
+
+def test_idle_connection_is_closed_after_timeout(make_server, monkeypatch):
+    monkeypatch.setattr(main.Handler, "timeout", 0.3)
+    server, _ = make_server()
+    with socket.create_connection(server.server_address[:2], timeout=5) as s:
+        started = time.monotonic()
+        assert s.recv(1) == b""  # server closes without us sending anything
+        assert time.monotonic() - started < 3
 
 
 # -- /metrics -----------------------------------------------------------------

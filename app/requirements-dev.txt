@@ -1,2 +1,5 @@
--r requirements.txt
+# Test-only tools. Install after requirements.txt (which uses hashes):
+#   pip install --require-hashes -r requirements.txt
+#   pip install -r requirements-dev.txt
+# Never installed into the image.
 pytest==9.2.0

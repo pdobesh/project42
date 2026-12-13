@@ -13,6 +13,25 @@ crash.log
 *.auto.tfvars
 terraform.tfvars
 
+tfplan
+*.plan
+plan.out
+
+# Credentials and keys: never in a public repo
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+id_ecdsa*
+credentials*
+kubeconfig*
+*.kubeconfig
+
+# Claude Code: agents are shared, local settings are not
+.claude/settings.local.json
+
 # Local artifacts
 sbom*.json
 *.log

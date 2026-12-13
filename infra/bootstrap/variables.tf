@@ -32,6 +32,12 @@ variable "create_oidc_provider" {
   default     = true
 }
 
+variable "allowed_instance_types" {
+  description = "Instance types the CI apply role may launch."
+  type        = list(string)
+  default     = ["t3.small"]
+}
+
 variable "budget_usd" {
   description = "Monthly cost budget in USD. Alerts at 50 % actual and 100 % forecast."
   type        = number

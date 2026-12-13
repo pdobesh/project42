@@ -10,7 +10,7 @@ ENV PIP_NO_CACHE_DIR=1 \
 WORKDIR /build
 COPY requirements.txt .
 RUN python -m venv /opt/venv \
- && /opt/venv/bin/pip install --require-virtualenv -r requirements.txt \
+ && /opt/venv/bin/pip install --require-virtualenv --require-hashes --no-deps -r requirements.txt \
  && /opt/venv/bin/pip uninstall -y pip
 COPY service/ /opt/app/service/
 # Precompile now: at runtime the filesystem is read-only.
