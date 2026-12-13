@@ -55,6 +55,9 @@ jobs:
         working-directory: app
         run: python -m pytest
 
+      - name: pytest (tools)
+        run: python -m pytest -q -p no:cacheprovider tools/tests
+
   build:
     needs: test
     runs-on: ubuntu-24.04
@@ -75,6 +78,9 @@ jobs:
 
       - name: Build (OCI archive)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          # No extra public .dockerbuild record artifact; the job summary is enough.
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: app
           push: false
@@ -180,6 +186,13 @@ jobs:
         with:
           cluster_name: ci
 
+      - name: Admission policy (digest-only)
+        run: |
+          kubectl apply -k deploy/policy
+          bash tools/ci-policy.sh "$RUNNER_TEMP/policy-rejection.txt"
+          { echo "### Tag-only pod in a digest-only namespace"; echo '```';
+            cat "$RUNNER_TEMP/policy-rejection.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Deploy to kind (image from this run, not from a registry)
         run: |
           kind load docker-image "$LOCAL_IMAGE" --name ci
@@ -269,12 +282,13 @@ jobs:
           Deploy it (owner, on a branch, then open a pull request):
 
           \`\`\`
-          python tools/bump_digest.py $DIGEST
+          python tools/bump_digest.py $DIGEST --verify
           \`\`\`
 
-          Verify it:
+          Verify it (signed by app.yml on main, not just by any workflow of the repo):
 
           \`\`\`
-          gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY
+          gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY \\
+            --signer-workflow $GITHUB_REPOSITORY/.github/workflows/app.yml --source-ref refs/heads/main
           \`\`\`
           EOF
