@@ -135,9 +135,16 @@ jobs:
           fi
           echo "Allow-list: $(yq '(.vulnerabilities // []) | length' app/.trivyignore.yaml) entries"
 
+      # Trivy reads an OCI layout directory (or a docker-save tar), not an OCI tar.
+      # Scan the same bytes that get pushed: unpack the archive, do not re-export.
+      - name: Unpack OCI layout for scanning
+        run: |
+          mkdir -p "$RUNNER_TEMP/oci"
+          tar -xf "$RUNNER_TEMP/image.tar" -C "$RUNNER_TEMP/oci"
+
       - name: Trivy scan (fail on HIGH, CRITICAL)
         run: |
-          trivy image --input "$RUNNER_TEMP/image.tar" \
+          trivy image --input "$RUNNER_TEMP/oci" \
             --scanners vuln \
             --severity HIGH,CRITICAL \
             --ignorefile app/.trivyignore.yaml \
@@ -153,7 +160,7 @@ jobs:
 
       - name: SBOM (CycloneDX)
         run: |
-          trivy image --input "$RUNNER_TEMP/image.tar" \
+          trivy image --input "$RUNNER_TEMP/oci" \
             --format cyclonedx --output "$RUNNER_TEMP/sbom.cdx.json"
           jq -e '.bomFormat == "CycloneDX" and (.components | length > 0)' \
             "$RUNNER_TEMP/sbom.cdx.json" >/dev/null
