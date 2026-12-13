@@ -38,14 +38,21 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/debug/allo
 [[ "$code" == "404" ]] && ok "drill hooks off (/debug/alloc 404)" || fail "/debug/alloc: $code"
 
 echo "== container hardening"
-uid=$(kubectl -n "$NS" exec deploy/app -- id -u)
+# The image is distroless (no shell, no coreutils): probe with the app's own Python.
+py() { kubectl -n "$NS" exec deploy/app -- /usr/bin/python3 -c "$1"; }
+if kubectl -n "$NS" exec deploy/app -- /bin/sh -c true >/dev/null 2>&1; then
+  fail "image has a shell"
+else
+  ok "no shell in the image"
+fi
+uid=$(py 'import os; print(os.getuid())')
 [[ "$uid" == "10001" ]] && ok "runs as uid 10001" || fail "uid: $uid"
-if kubectl -n "$NS" exec deploy/app -- touch /opt/app/probe 2>/dev/null; then
+if py 'open("/opt/app/probe", "w")' 2>/dev/null; then
   fail "root filesystem is writable"
 else
   ok "root filesystem is read-only"
 fi
-kubectl -n "$NS" exec deploy/app -- touch /tmp/probe && ok "/tmp is writable" || fail "/tmp not writable"
+py 'open("/tmp/probe", "w")' && ok "/tmp is writable" || fail "/tmp not writable"
 
 echo "== pod security admission"
 if out=$(kubectl -n "$NS" run psa-probe --image=project42:ci --privileged \
