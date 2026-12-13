@@ -54,6 +54,25 @@ instance types in `allowed_instance_types`.
 Do not rename the GitHub account or repository without updating the OIDC trust: the
 roles trust the name `owner/repo`, and a freed name can be registered by someone else.
 
+## Deploying a new image (owner)
+
+Every push to `main` that changes `app/` publishes an image and prints its digest in the
+`publish` job summary. To deploy it:
+
+```powershell
+python tools/bump_digest.py sha256:<digest> --verify
+git switch -c deploy-<short>; git commit -am "Deploy <short>"; git push -u origin deploy-<short>
+gh pr create --fill
+```
+
+`--verify` runs `gh attestation verify` for the provenance and SBOM attestations and
+accepts only images signed by `app.yml` on `main`. The `verify-digest` check repeats that
+on the pull request. After the merge, Flux deploys the digest. A rollback is
+`git revert` of that merge commit, through a pull request like any other change.
+
+Pods in namespaces labelled `policy/digest-only=true` (namespace `app`) are rejected by
+`deploy/policy/` unless every image is pinned with `@sha256:`.
+
 ## Security review
 
 `.claude/agents/public-repo-security.md` is a read-only Claude Code subagent for this
