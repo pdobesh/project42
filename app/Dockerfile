@@ -1,10 +1,10 @@
-# syntax=docker/dockerfile:1
+# No "# syntax=" line on purpose: it would pull a Dockerfile frontend by tag at build
+# time. The frontend built into the pinned BuildKit (see app.yml) is used instead.
 
-# Base pinned by digest; bump it deliberately (Renovate/Dependabot or by hand).
-ARG PYTHON_IMAGE=python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+# Base pinned by digest, written out in both FROM lines so Dependabot can bump them.
 
 # ---------------------------------------------------------------- build
-FROM ${PYTHON_IMAGE} AS build
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS build
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /build
@@ -17,7 +17,7 @@ COPY service/ /opt/app/service/
 RUN python -m compileall -q /opt/app /opt/venv
 
 # ---------------------------------------------------------------- runtime
-FROM ${PYTHON_IMAGE} AS runtime
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
 # The app never installs packages; drop pip so it is neither attack surface nor scan noise.
 RUN rm -rf /usr/local/lib/python3*/site-packages/pip* /usr/local/bin/pip* \
  && groupadd --system --gid 10001 app \
