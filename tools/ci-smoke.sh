@@ -39,7 +39,7 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/debug/allo
 
 echo "== container hardening"
 # The image is distroless (no shell, no coreutils): probe with the app's own Python.
-py() { kubectl -n "$NS" exec deploy/app -- /usr/bin/python3 -c "$1"; }
+py() { kubectl -n "$NS" exec deploy/app -- /usr/bin/python -c "$1"; }
 if kubectl -n "$NS" exec deploy/app -- /bin/sh -c true >/dev/null 2>&1; then
   fail "image has a shell"
 else

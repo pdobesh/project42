@@ -2,10 +2,13 @@
 # time. The frontend built into the pinned BuildKit (see app.yml) is used instead.
 #
 # Bases pinned by digest, written out in the FROM lines so Dependabot can bump them.
-# Both are Python 3.13, so bytecode compiled in the build stage is valid at runtime.
+# Chainguard (Wolfi) images are rebuilt daily with upstream fixes; Debian-based
+# Python images carried dozens of unfixed HIGH CVEs. Build and runtime digests are
+# taken from the same day, so both run the same Python and the bytecode matches.
 
 # ---------------------------------------------------------------- build
-FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS build
+FROM cgr.dev/chainguard/python:latest-dev@sha256:30371a2658888f072852e17b80b1f4d7e18d70672564643004d8e61027a4f547 AS build
+USER root
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /build
@@ -18,9 +21,9 @@ COPY service/ /opt/app/service/
 RUN python -m compileall -q /opt/app
 
 # ---------------------------------------------------------------- runtime
-# Distroless: Python and its runtime libraries only. No shell, no package manager,
-# no util-linux, perl or ncurses, so far less to scan and nothing to exec into.
-FROM gcr.io/distroless/python3-debian13:nonroot@sha256:ea9e345788506e3b546f48ac256f461ab4c98bd08360878ae27fb1ec500304f0 AS runtime
+# Python and its runtime libraries only: no shell, no package manager, nothing to
+# exec into.
+FROM cgr.dev/chainguard/python:latest@sha256:d6c32247381f39d69ee601d04edf8691c6cf53263623885eeb536311b8c92c2d AS runtime
 
 COPY --from=build /opt/app /opt/app
 
@@ -39,4 +42,4 @@ WORKDIR /opt/app
 # Numeric UID so Kubernetes can verify runAsNonRoot without a securityContext override.
 USER 10001:10001
 EXPOSE 8080
-ENTRYPOINT ["/usr/bin/python3", "-m", "service.main"]
+ENTRYPOINT ["/usr/bin/python", "-m", "service.main"]
