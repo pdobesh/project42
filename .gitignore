@@ -11,6 +11,7 @@ __pycache__/
 *.tfplan
 crash.log
 *.auto.tfvars
+*.tfvars.json
 terraform.tfvars
 
 tfplan
@@ -22,12 +23,13 @@ plan.out
 .env.*
 *.pem
 *.key
-id_rsa*
-id_ed25519*
-id_ecdsa*
+*.p12
+*.pfx
+id_*
 credentials*
 kubeconfig*
 *.kubeconfig
+.kube/
 
 # Claude Code: agents are shared, local settings are not
 .claude/settings.local.json

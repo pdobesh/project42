@@ -1,32 +1,33 @@
-# syntax=docker/dockerfile:1
-
-# Base pinned by digest; bump it deliberately (Renovate/Dependabot or by hand).
-ARG PYTHON_IMAGE=python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+# No "# syntax=" line on purpose: it would pull a Dockerfile frontend by tag at build
+# time. The frontend built into the pinned BuildKit (see app.yml) is used instead.
+#
+# Bases pinned by digest, written out in the FROM lines so Dependabot can bump them.
+# Chainguard (Wolfi) images are rebuilt daily with upstream fixes; Debian-based
+# Python images carried dozens of unfixed HIGH CVEs. Build and runtime digests are
+# taken from the same day, so both run the same Python and the bytecode matches.
 
 # ---------------------------------------------------------------- build
-FROM ${PYTHON_IMAGE} AS build
+FROM cgr.dev/chainguard/python:latest-dev@sha256:30371a2658888f072852e17b80b1f4d7e18d70672564643004d8e61027a4f547 AS build
+USER root
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /build
 COPY requirements.txt .
-RUN python -m venv /opt/venv \
- && /opt/venv/bin/pip install --require-virtualenv --require-hashes --no-deps -r requirements.txt \
- && /opt/venv/bin/pip uninstall -y pip
+# Plain directory instead of a venv: a venv's interpreter symlink would point at
+# /usr/local/bin/python, which does not exist in the runtime image.
+RUN pip install --require-hashes --no-deps --target /opt/app/deps -r requirements.txt
 COPY service/ /opt/app/service/
 # Precompile now: at runtime the filesystem is read-only.
-RUN python -m compileall -q /opt/app /opt/venv
+RUN python -m compileall -q /opt/app
 
 # ---------------------------------------------------------------- runtime
-FROM ${PYTHON_IMAGE} AS runtime
-# The app never installs packages; drop pip so it is neither attack surface nor scan noise.
-RUN rm -rf /usr/local/lib/python3*/site-packages/pip* /usr/local/bin/pip* \
- && groupadd --system --gid 10001 app \
- && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
+# Python and its runtime libraries only: no shell, no package manager, nothing to
+# exec into.
+FROM cgr.dev/chainguard/python:latest@sha256:d6c32247381f39d69ee601d04edf8691c6cf53263623885eeb536311b8c92c2d AS runtime
 
-COPY --from=build /opt/venv /opt/venv
 COPY --from=build /opt/app /opt/app
 
-ENV PATH=/opt/venv/bin:$PATH \
+ENV PYTHONPATH=/opt/app/deps:/opt/app \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
@@ -41,4 +42,4 @@ WORKDIR /opt/app
 # Numeric UID so Kubernetes can verify runAsNonRoot without a securityContext override.
 USER 10001:10001
 EXPOSE 8080
-ENTRYPOINT ["python", "-m", "service.main"]
+ENTRYPOINT ["/usr/bin/python", "-m", "service.main"]
