@@ -20,6 +20,16 @@ variable "github_repo" {
   type        = string
 }
 
+variable "github_owner_id" {
+  description = "Numeric ID of the owner: gh api users/<owner> --jq .id"
+  type        = number
+}
+
+variable "github_repo_id" {
+  description = "Numeric ID of the repository: gh api repos/<owner>/<repo> --jq .id"
+  type        = number
+}
+
 variable "github_environment" {
   description = "GitHub environment whose jobs may assume the apply role."
   type        = string

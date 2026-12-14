@@ -4,6 +4,7 @@
 #   - GitHub Actions OIDC identity provider
 #   - two IAM roles: read-only "plan" (pull requests) and "apply" (environment "infra")
 #   - the k3s node's IAM role and instance profile (SSM only), so CI needs no IAM writes
+#   - the node's network (network.tf), so CI needs no network writes
 #   - a monthly cost budget with an e-mail alert
 # Its own state stays local (gitignored). Losing it is not fatal: everything can be imported.
 
@@ -33,8 +34,11 @@ data "aws_partition" "current" {}
 locals {
   account_id = data.aws_caller_identity.current.account_id
   partition  = data.aws_partition.current.partition
-  repo       = "${var.github_owner}/${var.github_repo}"
-  oidc_host  = "token.actions.githubusercontent.com"
+  # The repository uses GitHub's immutable OIDC subject: owner and repository names
+  # carry their numeric IDs, so a renamed or re-registered name cannot match.
+  #   gh api repos/<owner>/<repo>/actions/oidc/customization/sub  -> sub_claim_prefix
+  oidc_sub_prefix = "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repo}@${var.github_repo_id}"
+  oidc_host       = "token.actions.githubusercontent.com"
   oidc_arn = (var.create_oidc_provider
     ? aws_iam_openid_connect_provider.github[0].arn
   : "arn:${local.partition}:iam::${local.account_id}:oidc-provider/${local.oidc_host}")
@@ -128,14 +132,11 @@ data "aws_iam_policy_document" "trust_plan" {
       variable = "${local.oidc_host}:aud"
       values   = ["sts.amazonaws.com"]
     }
-    # Pull requests (from branches of this repo; forks get no OIDC token) and main.
+    # Pull requests only (from branches of this repo; forks get no OIDC token).
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "${local.oidc_host}:sub"
-      values = [
-        "repo:${local.repo}:pull_request",
-        "repo:${local.repo}:ref:refs/heads/main",
-      ]
+      values   = ["${local.oidc_sub_prefix}:pull_request"]
     }
   }
 }
@@ -156,7 +157,7 @@ data "aws_iam_policy_document" "trust_apply" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_host}:sub"
-      values   = ["repo:${local.repo}:environment:${var.github_environment}"]
+      values   = ["${local.oidc_sub_prefix}:environment:${var.github_environment}"]
     }
   }
 }
@@ -246,9 +247,10 @@ resource "aws_iam_role" "plan" {
   max_session_duration = 3600
 }
 
-resource "aws_iam_role_policy_attachment" "plan_readonly" {
-  role       = aws_iam_role.plan.name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/ReadOnlyAccess"
+resource "aws_iam_role_policy" "plan_read" {
+  name   = "terraform-read"
+  role   = aws_iam_role.plan.id
+  policy = data.aws_iam_policy_document.terraform_read.json
 }
 
 resource "aws_iam_role_policy" "plan_state" {
@@ -258,45 +260,18 @@ resource "aws_iam_role_policy" "plan_state" {
 }
 
 # ---------------------------------------------------------------- apply role
+# CI manages only the node: the network is created here, by the owner. The apply role
+# can launch an instance of an allowed type, from an Amazon AMI, into the project's
+# subnet and security group, and can change or terminate only instances it tagged.
 
 locals {
   ec2_arn = "arn:${local.partition}:ec2:${var.region}:${local.account_id}"
 }
 
 data "aws_iam_policy_document" "apply" {
-  # Only what infra/ needs: one VPC, one public subnet, routing, a security group,
-  # one instance. Reads come from ReadOnlyAccess. No snapshots, images, key pairs,
-  # elastic IPs or volume sharing.
+  # The new instance: allowed type, tagged Project=<project> in the same request.
   statement {
-    sid = "NetworkInRegion"
-    actions = [
-      "ec2:CreateVpc", "ec2:DeleteVpc", "ec2:ModifyVpcAttribute",
-      "ec2:CreateSubnet", "ec2:DeleteSubnet", "ec2:ModifySubnetAttribute",
-      "ec2:CreateInternetGateway", "ec2:DeleteInternetGateway",
-      "ec2:AttachInternetGateway", "ec2:DetachInternetGateway",
-      "ec2:CreateRouteTable", "ec2:DeleteRouteTable",
-      "ec2:CreateRoute", "ec2:DeleteRoute", "ec2:ReplaceRoute",
-      "ec2:AssociateRouteTable", "ec2:DisassociateRouteTable",
-      "ec2:CreateSecurityGroup", "ec2:DeleteSecurityGroup",
-      "ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress",
-      "ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupEgress",
-      "ec2:ModifySecurityGroupRules",
-      "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
-      "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
-      "ec2:CreateTags", "ec2:DeleteTags",
-    ]
-    resources = ["*"]
-    condition {
-      test     = "StringEquals"
-      variable = "aws:RequestedRegion"
-      values   = [var.region]
-    }
-  }
-
-  # RunInstances is authorized per resource it touches. The instance itself must be
-  # one of the allowed (cheap) types; the other resources need no type condition.
-  statement {
-    sid       = "RunAllowedInstanceTypes"
+    sid       = "RunInstanceAllowedTypeTagged"
     actions   = ["ec2:RunInstances"]
     resources = ["${local.ec2_arn}:instance/*"]
     condition {
@@ -304,33 +279,158 @@ data "aws_iam_policy_document" "apply" {
       variable = "ec2:InstanceType"
       values   = var.allowed_instance_types
     }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Project"
+      values   = [var.project]
+    }
+    # Shared hardware only (dedicated tenancy costs extra) and IMDSv2 only.
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:Tenancy"
+      values   = ["default"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:MetadataHttpTokens"
+      values   = ["required"]
+    }
   }
 
+  # The root volume: encrypted gp3, at most the free-tier 30 GB.
   statement {
-    sid     = "RunInstancesSupportingResources"
+    sid       = "RunInstanceVolume"
+    actions   = ["ec2:RunInstances"]
+    resources = ["${local.ec2_arn}:volume/*"]
+    condition {
+      test     = "Bool"
+      variable = "ec2:Encrypted"
+      values   = ["true"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:VolumeType"
+      values   = ["gp3"]
+    }
+    condition {
+      test     = "NumericLessThanEquals"
+      variable = "ec2:VolumeSize"
+      values   = ["30"]
+    }
+  }
+
+  # The network interface: only in the project subnet.
+  statement {
+    sid       = "RunInstanceEni"
+    actions   = ["ec2:RunInstances"]
+    resources = ["${local.ec2_arn}:network-interface/*"]
+    condition {
+      test     = "ArnEquals"
+      variable = "ec2:Subnet"
+      values   = [aws_subnet.public.arn]
+    }
+  }
+
+  # Only into the project's subnet and security group.
+  statement {
+    sid     = "RunInstanceInProjectNetwork"
     actions = ["ec2:RunInstances"]
     resources = [
-      "arn:${local.partition}:ec2:${var.region}::image/*",
-      "${local.ec2_arn}:subnet/*",
-      "${local.ec2_arn}:network-interface/*",
-      "${local.ec2_arn}:security-group/*",
-      "${local.ec2_arn}:volume/*",
+      aws_subnet.public.arn,
+      aws_security_group.node.arn,
     ]
   }
 
+  # Only AMIs owned by Amazon (no community or marketplace images).
   statement {
-    sid = "ManageInstances"
+    sid       = "RunInstanceAmazonAmi"
+    actions   = ["ec2:RunInstances"]
+    resources = ["arn:${local.partition}:ec2:${var.region}::image/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:Owner"
+      values   = ["amazon"]
+    }
+  }
+
+  # Tags only as part of RunInstances (tag on create); never on existing resources,
+  # so the role cannot adopt a foreign instance by tagging it.
+  statement {
+    sid       = "TagOnLaunchOnly"
+    actions   = ["ec2:CreateTags"]
+    resources = ["${local.ec2_arn}:instance/*", "${local.ec2_arn}:volume/*", "${local.ec2_arn}:network-interface/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:CreateAction"
+      values   = ["RunInstances"]
+    }
+  }
+
+  # Changing and terminating: only instances tagged Project=<project>.
+  statement {
+    sid = "ManageProjectInstances"
     actions = [
       "ec2:TerminateInstances", "ec2:StartInstances", "ec2:StopInstances",
       "ec2:ModifyInstanceAttribute", "ec2:ModifyInstanceMetadataOptions",
+      "ec2:ModifyInstanceCreditSpecification",
       "ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation",
       "ec2:DisassociateIamInstanceProfile",
+      "ec2:CreateTags", "ec2:DeleteTags",
     ]
-    resources = ["*"]
+    resources = ["${local.ec2_arn}:instance/*"]
     condition {
       test     = "StringEquals"
-      variable = "aws:RequestedRegion"
-      values   = [var.region]
+      variable = "aws:ResourceTag/Project"
+      values   = [var.project]
+    }
+  }
+
+  # ModifyInstanceAttribute must not turn the node into a bigger (pricier) type.
+  statement {
+    sid       = "DenyInstanceTypeChange"
+    effect    = "Deny"
+    actions   = ["ec2:ModifyInstanceAttribute"]
+    resources = ["*"]
+    condition {
+      test     = "Null"
+      variable = "ec2:Attribute/InstanceType"
+      values   = ["false"]
+    }
+    condition {
+      test     = "StringNotEquals"
+      variable = "ec2:Attribute/InstanceType"
+      values   = var.allowed_instance_types
+    }
+  }
+
+  # The project tag on an instance cannot be removed or changed.
+  statement {
+    sid       = "DenyProjectTagChange"
+    effect    = "Deny"
+    actions   = ["ec2:DeleteTags", "ec2:CreateTags"]
+    resources = ["*"]
+    condition {
+      test     = "ForAnyValue:StringEquals"
+      variable = "aws:TagKeys"
+      values   = ["Project"]
+    }
+    condition {
+      test     = "StringNotEquals"
+      variable = "ec2:CreateAction"
+      values   = ["RunInstances"]
+    }
+  }
+
+  # DeleteTags without a key list removes every tag, Project included.
+  statement {
+    sid       = "DenyDeleteAllTags"
+    effect    = "Deny"
+    actions   = ["ec2:DeleteTags"]
+    resources = ["*"]
+    condition {
+      test     = "Null"
+      variable = "aws:TagKeys"
+      values   = ["true"]
     }
   }
 
@@ -354,9 +454,10 @@ resource "aws_iam_role" "apply" {
   max_session_duration = 3600
 }
 
-resource "aws_iam_role_policy_attachment" "apply_readonly" {
-  role       = aws_iam_role.apply.name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/ReadOnlyAccess"
+resource "aws_iam_role_policy" "apply_read" {
+  name   = "terraform-read"
+  role   = aws_iam_role.apply.id
+  policy = data.aws_iam_policy_document.terraform_read.json
 }
 
 resource "aws_iam_role_policy" "apply_state" {
@@ -369,6 +470,40 @@ resource "aws_iam_role_policy" "apply_infra" {
   name   = "infra-write"
   role   = aws_iam_role.apply.id
   policy = data.aws_iam_policy_document.apply.json
+}
+
+# ---------------------------------------------------------------- read access
+# Only the reads infra/ needs, not ReadOnlyAccess: plan runs code from pull request
+# branches and its output is public, so it must not be able to read data in the
+# account (S3 objects, parameters, function settings, logs ...).
+
+data "aws_iam_policy_document" "terraform_read" {
+  statement {
+    sid = "Ec2Read"
+    actions = [
+      "ec2:Describe*",
+      "ec2:GetInstanceMetadataDefaults",
+      "ec2:GetDefaultCreditSpecification",
+      "ec2:GetEbsEncryptionByDefault",
+      "ec2:GetEbsDefaultKmsKeyId",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "PublicAmiParameter"
+    actions   = ["ssm:GetParameter", "ssm:GetParameters"]
+    resources = ["arn:${local.partition}:ssm:${var.region}::parameter/aws/service/ami-amazon-linux-latest/*"]
+  }
+  statement {
+    sid       = "NodeInstanceProfile"
+    actions   = ["iam:GetInstanceProfile", "iam:GetRole"]
+    resources = [aws_iam_instance_profile.node.arn, aws_iam_role.node.arn]
+  }
+  statement {
+    sid       = "Identity"
+    actions   = ["sts:GetCallerIdentity"]
+    resources = ["*"]
+  }
 }
 
 # ---------------------------------------------------------------- cost guard
