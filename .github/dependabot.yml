@@ -24,6 +24,6 @@ updates:
         patterns: ["pytest", "pluggy", "iniconfig", "packaging", "pygments", "colorama"]
 
   - package-ecosystem: terraform
-    directory: /infra/bootstrap
+    directories: ["/infra", "/infra/bootstrap"]
     schedule:
       interval: monthly

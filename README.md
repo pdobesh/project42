@@ -6,8 +6,8 @@ digest and carries an SBOM and build provenance. A rollback is `git revert`.
 | Path | What |
 |---|---|
 | `app/` | Service (`/health`, `/metrics`, `/work`, drill hooks), pytest, Dockerfile |
-| `infra/bootstrap/` | One-time: S3 state bucket, GitHub OIDC, IAM roles for CI, budget alert |
-| `infra/` | *(phase 4)* EC2 node with k3s + Flux in `user_data` |
+| `infra/bootstrap/` | One-time, by the owner: S3 state bucket, GitHub OIDC, IAM roles for CI, node role, network (VPC, subnet, security group), budget alert |
+| `infra/` | EC2 node with k3s (+ Flux in phase 5) in `user_data`, applied by `infra.yml` |
 | `deploy/` | *(phase 3, 5)* kustomize for the app, admission policy, Flux |
 | `.github/workflows/` | *(phase 2+)* app pipeline, digest verification, Terraform plan/apply |
 
@@ -37,7 +37,7 @@ GitHub repository for this code.
 
 ```powershell
 cd infra\bootstrap
-copy terraform.tfvars.example terraform.tfvars   # fill in owner, repo, e-mail
+copy terraform.tfvars.example terraform.tfvars   # fill in owner, repo, their IDs, e-mail
 terraform init
 terraform apply
 terraform output -raw gh_commands                # run the printed gh commands
@@ -48,11 +48,46 @@ Then in GitHub: *Settings → Environments → New environment* `infra`:
 - **Deployment branches and tags:** selected branches, only `main`.
 
 Only jobs in that environment can assume the apply role, so these two settings are what
-protects AWS write access. The apply role cannot write IAM and may launch only the
-instance types in `allowed_instance_types`.
+protects AWS write access. The apply role cannot write IAM or the network; it may launch
+only an allowed instance type from an Amazon AMI into the project subnet, and change or
+terminate only instances tagged `Project=project42`; the instance must use shared
+tenancy and IMDSv2, the root volume encrypted gp3 of at most 30 GB. Neither CI role
+has `ReadOnlyAccess`: they read only EC2 descriptions, the public AMI parameter, the
+node role and the state, so a pull request cannot read data in the account.
 
-Do not rename the GitHub account or repository without updating the OIDC trust: the
-roles trust the name `owner/repo`, and a freed name can be registered by someone else.
+The roles trust GitHub's immutable OIDC subject
+(`repo:owner@<owner id>/repo@<repo id>:...`, see
+`gh api repos/<owner>/<repo>/actions/oidc/customization/sub`). A renamed account or
+repository keeps working; a new one with a freed name does not match. The plan role
+trusts only pull requests, the apply role only the environment `infra`.
+
+The environment approval comes before the apply job makes its plan: what you review is
+the plan of the pull request. The apply summary lists what was actually planned.
+
+## The node (`infra/`)
+
+One `t3.small` with Amazon Linux 2023 and k3s, launched into the subnet and security
+group from the bootstrap. Nothing listens to the internet: the security group has no
+ingress rules, Traefik and the service load
+balancer are disabled, the Kubernetes API is not exposed. Flux and image pulls are
+outbound only. Shell access is SSM Session Manager (`terraform output ssm_session`).
+IMDSv2 with hop limit 1 keeps pods away from the node's AWS credentials; CPU credits
+are `standard`, so load is throttled, not billed.
+
+`.github/workflows/infra.yml`: `validate` on every change, `plan` on pull requests
+(read-only role), `apply` on `main` in the environment `infra` after your approval.
+*Actions → infra → Run workflow* with **replace_node** creates a fresh node.
+
+k3s is pinned (`k3s_version`) and both the binary and `install.sh` are checked
+against SHA256 in `user_data`. To upgrade, update the four `k3s_*` variables together.
+The node also installs OS updates on first boot, sets `protect-kernel-defaults`,
+enforces Pod Security `baseline` in namespaces without their own label (warns on
+`restricted`) and writes an API audit log (metadata only). SELinux stays permissive:
+the k3s SELinux policy would come from an unpinned package repository.
+
+The node is replaced, not changed in place: any change to `user_data`, the root volume,
+the security group or the default tags needs **replace_node** (the apply role may not
+modify volumes, network interfaces or tags of a running node).
 
 ## Deploying a new image (owner)
 
