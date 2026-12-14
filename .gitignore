@@ -10,13 +10,17 @@ __pycache__/
 *.tfstate.*
 *.tfplan
 crash.log
-*.auto.tfvars
+# Any tfvars (they hold the budget e-mail); *.tfvars.example stays tracked.
+*.tfvars
 *.tfvars.json
-terraform.tfvars
 
+# Plans, also as JSON: they hold every value, sensitive ones included.
 tfplan
 *.plan
 plan.out
+*.tfplan.json
+plan*.json
+tfplan*.json
 
 # Credentials and keys: never in a public repo
 .env
