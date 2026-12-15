@@ -9,6 +9,8 @@ data "aws_availability_zones" "available" {
   state = "available"
 }
 
+# Must not overlap the k3s pod (10.244.0.0/16, infra/user_data.sh.tftpl) or service
+# (10.43.0.0/16) networks: the VPC DNS resolver is at the VPC base + 2.
 resource "aws_vpc" "main" {
   cidr_block           = "10.42.0.0/16"
   enable_dns_support   = true

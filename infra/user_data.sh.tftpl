@@ -78,6 +78,10 @@ disable:
   - traefik
   - servicelb
 secrets-encryption: true
+# Pod network outside the VPC (10.42.0.0/16, infra/bootstrap/network.tf). The k3s
+# default 10.42.0.0/16 overlaps it: a pod got 10.42.0.2, the VPC DNS resolver, and
+# the node's DNS went to that pod. Services keep the default 10.43.0.0/16.
+cluster-cidr: 10.244.0.0/16
 protect-kernel-defaults: true
 kube-apiserver-arg:
   - admission-control-config-file=/etc/rancher/k3s/psa.yaml
