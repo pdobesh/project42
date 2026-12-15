@@ -25,6 +25,8 @@ resource "aws_instance" "node" {
     k3s_sha256         = var.k3s_sha256
     k3s_install_commit = var.k3s_install_commit
     k3s_install_sha256 = var.k3s_install_sha256
+    git_repository     = var.git_repository
+    git_branch         = var.git_branch
   })
   # A changed bootstrap script means a new node: that is also the fresh-node test.
   user_data_replace_on_change = true

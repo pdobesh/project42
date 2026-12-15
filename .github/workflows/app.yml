@@ -192,7 +192,7 @@ jobs:
 
       - name: Admission policy (digest-only)
         run: |
-          kubectl apply -k deploy/policy
+          kubectl apply -f deploy/policy/digest-only.yaml
           bash tools/ci-policy.sh "$RUNNER_TEMP/policy-rejection.txt"
           { echo "### Tag-only pod in a digest-only namespace"; echo '```';
             cat "$RUNNER_TEMP/policy-rejection.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
