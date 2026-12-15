@@ -1,7 +1,9 @@
 variable "region" {
+  # The account's organization allows only eu-north-1 (a service control policy
+  # denies regional calls elsewhere; global services like IAM still work).
   description = "AWS region for the state bucket and all infrastructure."
   type        = string
-  default     = "eu-central-1"
+  default     = "eu-north-1"
 }
 
 variable "project" {
