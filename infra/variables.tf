@@ -60,3 +60,15 @@ variable "k3s_install_sha256" {
   type        = string
   default     = "ed01f89fd977bf20ac1516bbebf8370bf3ddbaa55dac8aba610956a4c78cc00b"
 }
+
+variable "git_repository" {
+  description = "GitHub repository (owner/name) the node installs Flux from; must match deploy/flux-system/gotk-sync.yaml."
+  type        = string
+  default     = "pdobesh/project42"
+}
+
+variable "git_branch" {
+  description = "Branch Flux is installed from on first boot."
+  type        = string
+  default     = "main"
+}

@@ -102,6 +102,18 @@ done
 k3s kubectl wait --for=condition=Ready node/project42-node --timeout=300s
 
 # ---------------------------------------------------------------- flux
-# (phase 5: Flux install and the GitRepository/Kustomization for this repository)
+# Flux comes from deploy/flux-system of this public repository (branch ${git_branch}),
+# the same source Flux then keeps syncing. No credentials: Flux only reads git.
+SRC=/root/project42-src
+rm -rf "$SRC" && mkdir -p "$SRC"
+fetch /root/project42-src.tar.gz \
+  "https://codeload.github.com/${git_repository}/tar.gz/refs/heads/${git_branch}"
+tar -xzf /root/project42-src.tar.gz -C "$SRC" --strip-components=1 \
+  --wildcards '*/deploy/flux-system/*' '*/tools/flux-install.sh'
+KUBECTL="k3s kubectl" bash "$SRC/tools/flux-install.sh" "$SRC"
+
+# Wait (for the log only) until Flux has applied the app; the node is usable anyway.
+k3s kubectl -n flux-system wait kustomization/app --for=condition=Ready --timeout=600s \
+  || k3s kubectl -n flux-system get gitrepository,kustomization
 
 echo "bootstrap done $(date -Is)"

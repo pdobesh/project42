@@ -7,8 +7,8 @@ digest and carries an SBOM and build provenance. A rollback is `git revert`.
 |---|---|
 | `app/` | Service (`/health`, `/metrics`, `/work`, drill hooks), pytest, Dockerfile |
 | `infra/bootstrap/` | One-time, by the owner: S3 state bucket, GitHub OIDC, IAM roles for CI, node role, network (VPC, subnet, security group), budget alert |
-| `infra/` | EC2 node with k3s (+ Flux in phase 5) in `user_data`, applied by `infra.yml` |
-| `deploy/` | *(phase 3, 5)* kustomize for the app, admission policy, Flux |
+| `infra/` | EC2 node with k3s and Flux in `user_data`, applied by `infra.yml` |
+| `deploy/` | kustomize for the app (`app/`), admission policy (`policy/`), Flux (`flux-system/`) |
 | `.github/workflows/` | *(phase 2+)* app pipeline, digest verification, Terraform plan/apply |
 
 ## The service
@@ -104,6 +104,24 @@ the k3s SELinux policy would come from an unpinned package repository.
 The node is replaced, not changed in place: any change to `user_data`, the root volume,
 the security group or the default tags needs **replace_node** (the apply role may not
 modify volumes, network interfaces or tags of a running node).
+
+## Flux (`deploy/flux-system/`)
+
+`gotk-components.yaml` is the unmodified `flux install --export` of Flux v2.10.2
+(source and kustomize controllers only, network policies on); the kustomization pins
+both controller images by digest. `gotk-sync.yaml` holds what Flux syncs: this public
+repository over HTTPS, branch `main`, every minute, with three Kustomizations (prune and
+wait): `flux-system` (Flux itself), `policy`, and `app`, which waits for `policy`.
+There is no `flux bootstrap` and no deploy key: Flux only reads a public repository.
+
+On first boot the node downloads `main` and runs `tools/flux-install.sh`; from then on
+the cluster follows git, so a new node converges with no manual `kubectl`. The
+`gitops` workflow runs the same script in kind on every change to `deploy/`, points
+Flux at the commit under test, and checks that the policy and the app come up from git
+alone, with the image digest from git.
+
+To upgrade Flux: export again with the new CLI (verify its checksum), update the two
+image digests, open a pull request.
 
 ## Deploying a new image (owner)
 
