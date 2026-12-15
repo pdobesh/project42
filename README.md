@@ -149,6 +149,9 @@ accepts only images signed by `app.yml` on `main`. The `verify-digest` check rep
 on the pull request. After the merge, Flux deploys the digest. A rollback is
 `git revert` of that merge commit, through a pull request like any other change.
 
+Measured on the real node ([docs/acceptance.md](docs/acceptance.md)): a merged digest
+change ran in the cluster after 96 s, and its `git revert` after 75 s.
+
 Pods in namespaces labelled `policy/digest-only=true` (namespace `app`) are rejected by
 `deploy/policy/` unless every image is pinned with `@sha256:`.
 
