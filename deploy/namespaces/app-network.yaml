@@ -1,0 +1,30 @@
+# Network for the namespace app: nothing in or out except HTTP to the app.
+# Applied by the Kustomization "policy" with the namespace, so the app (and its
+# reconciler, app-reconciler) cannot loosen it. The app needs no outbound
+# connection: no DNS, no Kubernetes API, no internet. A compromised pod gets no
+# foothold beyond its own port.
+# kubelet probes come from the node itself, which k3s (kube-router) and kind
+# (kube-network-policies) do not filter.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: app
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-http-to-app
+  namespace: app
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: app
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080

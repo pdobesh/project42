@@ -21,16 +21,6 @@ variable "node_instance_profile" {
   type        = string
 }
 
-variable "subnet_id" {
-  description = "Subnet from infra/bootstrap (GitHub variable NODE_SUBNET_ID)."
-  type        = string
-}
-
-variable "security_group_id" {
-  description = "Security group from infra/bootstrap (GitHub variable NODE_SECURITY_GROUP_ID)."
-  type        = string
-}
-
 variable "root_volume_gb" {
   description = "Root volume size; the free tier covers 30 GB of gp3 in total."
   type        = number

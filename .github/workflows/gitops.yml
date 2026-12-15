@@ -114,6 +114,18 @@ jobs:
               || fail "tag-only pod rejected for another reason: $out"
           fi
 
+          # NetworkPolicy: the app pods get no outbound connection (default-deny in
+          # deploy/namespaces). The probe opens TCP to the Kubernetes API service.
+          api=$(kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}')
+          probe="import socket
+          try:
+              socket.create_connection(('$api', 443), 3); print('connected')
+          except OSError as e:
+              print('blocked', type(e).__name__)"
+          egress=$(kubectl -n app exec deploy/app -- /usr/bin/python -c "$probe" 2>&1 || true)
+          [[ "$egress" == blocked* ]] && ok "app pod cannot open connections ($egress)" \
+            || fail "app pod egress not blocked: $egress"
+
           # flux-system enforces Pod Security "restricted" and the controllers run there.
           enf=$(kubectl get ns flux-system -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
           [[ "$enf" == restricted ]] && ok "flux-system enforces Pod Security restricted" || fail "flux-system enforce=$enf"

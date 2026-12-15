@@ -81,7 +81,8 @@ def verify(digest: str) -> None:
     for predicate in ("https://slsa.dev/provenance/v1", "https://cyclonedx.org/bom"):
         cmd = ["gh", "attestation", "verify", ref, "--repo", REPO,
                "--signer-workflow", f"{REPO}/.github/workflows/app.yml",
-               "--source-ref", "refs/heads/main", "--predicate-type", predicate]
+               "--source-ref", "refs/heads/main", "--deny-self-hosted-runners",
+               "--predicate-type", predicate]
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             raise BumpError(f"attestation check failed ({predicate}):\n{result.stderr.strip()}")
