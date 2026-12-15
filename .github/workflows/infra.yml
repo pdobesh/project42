@@ -4,9 +4,12 @@ name: infra
 # plan:     pull requests, with the read-only plan role (state read, lock only).
 # apply:    main only, in the protected environment "infra" (owner approves each run),
 #           with the apply role. workflow_dispatch can replace the node (fresh-node test).
-# AWS access is GitHub OIDC only; the jobs skip until the bootstrap variables exist.
-# Logs are public: the plan text (IPs, ARNs with the account ID) is not printed; the
-# summary lists only the planned action per resource. Errors still go to the log.
+# AWS access is GitHub OIDC only; plan and apply skip until the variable AWS_ENABLED
+# is "true" (set after the bootstrap).
+# Logs are public. Everything that contains the AWS account ID (role ARNs, the state
+# bucket name) is a secret, so the log masks it: AWS_PLAN_ROLE_ARN and TF_STATE_BUCKET
+# as repository secrets, AWS_APPLY_ROLE_ARN as a secret of the environment "infra".
+# The plan text is not printed; the summary lists only the action per resource.
 
 on:
   pull_request:
@@ -66,7 +69,11 @@ jobs:
 
   plan:
     needs: validate
-    if: github.event_name == 'pull_request' && vars.AWS_PLAN_ROLE_ARN != ''
+    # Dependabot and fork pull requests get no repository secrets: they stop at validate.
+    if: >-
+      github.event_name == 'pull_request' && vars.AWS_ENABLED == 'true'
+      && github.actor != 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     # A newer push to the same PR replaces the plan; the S3 lock keeps plan and apply apart.
     concurrency:
@@ -85,12 +92,13 @@ jobs:
           terraform_wrapper: false
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
           role-session-name: gha-plan-${{ github.run_id }}
       - name: init
         env:
-          BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          BUCKET: ${{ secrets.TF_STATE_BUCKET }}
           REGION: ${{ vars.AWS_REGION }}
         run: terraform init -lockfile=readonly -backend-config="bucket=$BUCKET" -backend-config="region=$REGION"
       - name: plan
@@ -108,7 +116,7 @@ jobs:
     needs: validate
     if: >-
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-      && vars.AWS_APPLY_ROLE_ARN != ''
+      && vars.AWS_ENABLED == 'true'
     runs-on: ubuntu-24.04
     environment: infra
     # One apply at a time, never cancelled half-way.
@@ -128,12 +136,13 @@ jobs:
           terraform_wrapper: false
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_APPLY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
           role-session-name: gha-apply-${{ github.run_id }}
       - name: init
         env:
-          BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          BUCKET: ${{ secrets.TF_STATE_BUCKET }}
           REGION: ${{ vars.AWS_REGION }}
         run: terraform init -lockfile=readonly -backend-config="bucket=$BUCKET" -backend-config="region=$REGION"
       - name: plan

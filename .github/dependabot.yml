@@ -1,11 +1,15 @@
 # Keeps pinned SHAs, digests and versions current. Dependabot opens normal pull requests,
 # which run the full CI (tests, Trivy, kind) before anything can be merged.
+# cooldown: a release must be a week old before it is proposed, so a hijacked or
+# compromised release is likely found and pulled first. Security updates are not delayed.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -14,11 +18,15 @@ updates:
     directory: /app
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: pip
     directory: /app
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       test-tools:
         patterns: ["pytest", "pluggy", "iniconfig", "packaging", "pygments", "colorama"]
@@ -27,3 +35,5 @@ updates:
     directories: ["/infra", "/infra/bootstrap"]
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7

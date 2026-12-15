@@ -8,7 +8,7 @@ terraform {
   }
 
   # Partial configuration: bucket and region come from -backend-config in CI
-  # (GitHub variables TF_STATE_BUCKET, AWS_REGION), from the bootstrap outputs.
+  # (GitHub secret TF_STATE_BUCKET, variable AWS_REGION), from the bootstrap outputs.
   # Native S3 locking (.tflock next to the state), no DynamoDB.
   backend "s3" {
     key          = "infra/terraform.tfstate"
