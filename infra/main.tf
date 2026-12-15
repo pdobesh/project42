@@ -11,13 +11,39 @@ data "aws_ssm_parameter" "al2023" {
   name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 }
 
+# The subnet and security group from infra/bootstrap, found by their tags. Not
+# passed as variables: GitHub prints workflow variables in every step header of
+# the public log. A missing or duplicated match fails the plan.
+data "aws_subnet" "node" {
+  filter {
+    name   = "tag:Project"
+    values = [var.project]
+  }
+  filter {
+    name   = "tag:Name"
+    values = ["${var.project}-public"]
+  }
+}
+
+data "aws_security_group" "node" {
+  vpc_id = data.aws_subnet.node.vpc_id
+  filter {
+    name   = "tag:Project"
+    values = [var.project]
+  }
+  filter {
+    name   = "tag:Name"
+    values = ["${var.project}-node"]
+  }
+}
+
 # ---------------------------------------------------------------- node
 
 resource "aws_instance" "node" {
   ami                    = data.aws_ssm_parameter.al2023.value
   instance_type          = var.instance_type
-  subnet_id              = var.subnet_id
-  vpc_security_group_ids = [var.security_group_id]
+  subnet_id              = data.aws_subnet.node.id
+  vpc_security_group_ids = [data.aws_security_group.node.id]
   iam_instance_profile   = var.node_instance_profile
 
   user_data = templatefile("${path.module}/user_data.sh.tftpl", {
