@@ -103,7 +103,7 @@ jobs:
         run: terraform init -lockfile=readonly -backend-config="bucket=$BUCKET" -backend-config="region=$REGION"
       - name: plan
         run: |
-          terraform plan -lock-timeout=5m -no-color -concise -out=tfplan >/dev/null
+          terraform plan -lock-timeout=5m -no-color -out=tfplan >/dev/null
           {
             echo "## terraform plan"
             terraform show -json tfplan | jq -r '
@@ -151,7 +151,7 @@ jobs:
         run: |
           args=()
           [[ "$REPLACE_NODE" == "true" ]] && args+=(-replace=aws_instance.node)
-          terraform plan -lock-timeout=5m -no-color -concise -out=tfplan "${args[@]}" >/dev/null
+          terraform plan -lock-timeout=5m -no-color -out=tfplan "${args[@]}" >/dev/null
           {
             echo "## terraform plan"
             terraform show -json tfplan | jq -r '
