@@ -35,6 +35,14 @@ The container runs as UID 10001 and needs only `/tmp` writable (an `emptyDir` in
 Prerequisites: an AWS account, admin credentials in your local shell, a **public**
 GitHub repository for this code.
 
+**First**, in GitHub: *Settings → Environments → New environment* `infra`:
+- **Required reviewers:** yourself.
+- **Deployment branches and tags:** selected branches, only `main`.
+
+Only jobs in that environment can assume the apply role, so these two settings are what
+protects AWS write access. Create it before the steps below: the apply role ARN is
+stored in it, and a job that names a missing environment would create it unprotected.
+
 ```powershell
 cd infra\bootstrap
 copy terraform.tfvars.example terraform.tfvars   # fill in owner, repo, their IDs, e-mail
@@ -43,17 +51,25 @@ terraform apply
 terraform output -raw gh_commands                # run the printed gh commands
 ```
 
-Then in GitHub: *Settings → Environments → New environment* `infra`:
-- **Required reviewers:** yourself.
-- **Deployment branches and tags:** selected branches, only `main`.
+The printed commands store the role ARNs and the state bucket name as **secrets**
+(they contain the AWS account ID, and Actions logs of a public repository are public:
+secrets are masked there), the rest as variables, and finally `AWS_ENABLED=true`,
+which turns on the plan and apply jobs. The apply role ARN is a secret of the
+environment `infra`, so only jobs in that environment can read it.
 
-Only jobs in that environment can assume the apply role, so these two settings are what
-protects AWS write access. The apply role cannot write IAM or the network; it may launch
+Dependabot pull requests get no secrets, so they stop at `validate`. To see the plan of
+a provider update before merging, push an empty commit to its branch
+(`git commit --allow-empty -m "run plan"`): the run then belongs to you.
+
+The apply role cannot write IAM or the network; it may launch
 only an allowed instance type from an Amazon AMI into the project subnet, and change or
 terminate only instances tagged `Project=project42`; the instance must use shared
 tenancy and IMDSv2, the root volume encrypted gp3 of at most 30 GB. Neither CI role
-has `ReadOnlyAccess`: they read only EC2 descriptions, the public AMI parameter, the
-node role and the state, so a pull request cannot read data in the account.
+has `ReadOnlyAccess`: they read only enumerated EC2 descriptions, attributes (user
+data) of the project's own node, the public AMI parameter, the node role and the state,
+so a pull request cannot read data in the account. The apply role cannot change the
+metadata options of a running node and launches only with IMDSv2 and hop limit 1.
+The node role allows Session Manager and nothing else (no SSM parameters).
 
 The roles trust GitHub's immutable OIDC subject
 (`repo:owner@<owner id>/repo@<repo id>:...`, see

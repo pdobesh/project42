@@ -228,9 +228,34 @@ resource "aws_iam_role" "node" {
   assume_role_policy = data.aws_iam_policy_document.trust_ec2.json
 }
 
-resource "aws_iam_role_policy_attachment" "node_ssm" {
-  role       = aws_iam_role.node.name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+# Session Manager only. Not AmazonSSMManagedInstanceCore: that one also reads every
+# SSM parameter in the account, which a compromised node should not get.
+data "aws_iam_policy_document" "node_ssm" {
+  statement {
+    sid = "SessionManagerAgent"
+    actions = [
+      "ssm:UpdateInstanceInformation",
+      "ssm:ListAssociations",
+      "ssm:ListInstanceAssociations",
+      "ssmmessages:CreateControlChannel",
+      "ssmmessages:CreateDataChannel",
+      "ssmmessages:OpenControlChannel",
+      "ssmmessages:OpenDataChannel",
+      "ec2messages:AcknowledgeMessage",
+      "ec2messages:DeleteMessage",
+      "ec2messages:FailMessage",
+      "ec2messages:GetEndpoint",
+      "ec2messages:GetMessages",
+      "ec2messages:SendReply",
+    ]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "node_ssm" {
+  name   = "session-manager"
+  role   = aws_iam_role.node.id
+  policy = data.aws_iam_policy_document.node_ssm.json
 }
 
 resource "aws_iam_instance_profile" "node" {
@@ -294,6 +319,12 @@ data "aws_iam_policy_document" "apply" {
       test     = "StringEquals"
       variable = "ec2:MetadataHttpTokens"
       values   = ["required"]
+    }
+    # Hop limit 1: pods cannot reach the node's credentials.
+    condition {
+      test     = "NumericLessThanEquals"
+      variable = "ec2:MetadataHttpPutResponseHopLimit"
+      values   = ["1"]
     }
   }
 
@@ -371,7 +402,7 @@ data "aws_iam_policy_document" "apply" {
     sid = "ManageProjectInstances"
     actions = [
       "ec2:TerminateInstances", "ec2:StartInstances", "ec2:StopInstances",
-      "ec2:ModifyInstanceAttribute", "ec2:ModifyInstanceMetadataOptions",
+      "ec2:ModifyInstanceAttribute",
       "ec2:ModifyInstanceCreditSpecification",
       "ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation",
       "ec2:DisassociateIamInstanceProfile",
@@ -481,13 +512,44 @@ data "aws_iam_policy_document" "terraform_read" {
   statement {
     sid = "Ec2Read"
     actions = [
-      "ec2:Describe*",
+      # Enumerated, not ec2:Describe*: that includes DescribeInstanceAttribute (user
+      # data) and DescribeLaunchTemplateVersions of every workload in the account.
+      "ec2:DescribeInstances",
+      "ec2:DescribeInstanceStatus",
+      "ec2:DescribeInstanceTypes",
+      "ec2:DescribeInstanceTypeOfferings",
+      "ec2:DescribeInstanceCreditSpecifications",
+      "ec2:DescribeIamInstanceProfileAssociations",
+      "ec2:DescribeImages",
+      "ec2:DescribeVolumes",
+      "ec2:DescribeVolumesModifications",
+      "ec2:DescribeTags",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeSecurityGroupRules",
+      "ec2:DescribeVpcs",
+      "ec2:DescribeVpcAttribute",
+      "ec2:DescribeAvailabilityZones",
+      "ec2:DescribeAccountAttributes",
+      "ec2:DescribeRegions",
       "ec2:GetInstanceMetadataDefaults",
       "ec2:GetDefaultCreditSpecification",
       "ec2:GetEbsEncryptionByDefault",
       "ec2:GetEbsDefaultKmsKeyId",
     ]
     resources = ["*"]
+  }
+  # Instance attributes (including user data) only of the project's node.
+  statement {
+    sid       = "NodeInstanceAttributes"
+    actions   = ["ec2:DescribeInstanceAttribute"]
+    resources = ["${local.ec2_arn}:instance/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Project"
+      values   = [var.project]
+    }
   }
   statement {
     sid       = "PublicAmiParameter"
