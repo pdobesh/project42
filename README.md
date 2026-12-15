@@ -111,8 +111,18 @@ modify volumes, network interfaces or tags of a running node).
 (source and kustomize controllers only, network policies on); the kustomization pins
 both controller images by digest. `gotk-sync.yaml` holds what Flux syncs: this public
 repository over HTTPS, branch `main`, every minute, with three Kustomizations (prune and
-wait): `flux-system` (Flux itself), `policy`, and `app`, which waits for `policy`.
-There is no `flux bootstrap` and no deploy key: Flux only reads a public repository.
+wait): `flux-system` (Flux itself), `policy` (admission policy, namespace `app` with
+its labels from `deploy/namespaces/`, the identity `app-reconciler`) and `app`, which
+waits for `policy`. `app` is applied as `app-reconciler`, which may manage only
+Deployments and Services in namespace `app`: a change under `deploy/app/` cannot
+create RBAC, cluster-wide objects or pods elsewhere, nor drop the namespace's Pod
+Security or digest-only labels. `flux-system` enforces Pod Security `restricted` and
+digest-only images too. There is no `flux bootstrap` and no deploy key: Flux only
+reads a public repository.
+
+`verify-digest` renders all three trees: `deploy/app` may run only this repository's
+attested image, `deploy/policy` no workloads, `deploy/flux-system` only the Flux
+controllers from `ghcr.io/fluxcd`, everything by digest.
 
 On first boot the node downloads `main` and runs `tools/flux-install.sh`; from then on
 the cluster follows git, so a new node converges with no manual `kubectl`. The

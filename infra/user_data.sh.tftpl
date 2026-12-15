@@ -6,7 +6,7 @@ set -euo pipefail
 exec > >(tee -a /var/log/project42-bootstrap.log) 2>&1
 echo "bootstrap start $(date -Is)"
 
-fetch() { curl -fsSL --retry 10 --retry-all-errors --retry-delay 3 -o "$1" "$2"; }
+fetch() { curl -fsSL --proto '=https' --tlsv1.2 --retry 10 --retry-all-errors --retry-delay 3 -o "$1" "$2"; }
 
 # ---------------------------------------------------------------- OS
 # Security updates from the newest AL2023 release; replacing the node is the

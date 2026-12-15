@@ -14,15 +14,18 @@ DIR="$ROOT/deploy/flux-system"
 
 k() { $KUBECTL "$@"; }
 
-# 1. Controllers and CRDs only (gotk-components.yaml plus the digest pins), so the
-#    CRDs exist before the GitRepository and Kustomizations that use them.
-k kustomize "$DIR" > /tmp/flux-all.yaml
-k apply --server-side --force-conflicts -f "$DIR/gotk-components.yaml" >/dev/null
+OUT=$(mktemp)
+trap 'rm -f "$OUT"' EXIT
+k kustomize "$DIR" > "$OUT"
+
+# The rendered set (controllers pinned by digest from the start). The first apply
+# creates the CRDs; the GitRepository and Kustomizations in the same set fail until
+# the CRDs are established, so the set is applied a second time.
+k apply --server-side --force-conflicts -f "$OUT" || true
 k wait --for=condition=Established --timeout=120s \
   crd/gitrepositories.source.toolkit.fluxcd.io crd/kustomizations.kustomize.toolkit.fluxcd.io
+k apply --server-side --force-conflicts -f "$OUT"
 
-# 2. Everything, with the digest-pinned images and the sync objects.
-k apply --server-side --force-conflicts -f /tmp/flux-all.yaml
 k -n flux-system rollout status deploy/source-controller --timeout=300s
 k -n flux-system rollout status deploy/kustomize-controller --timeout=300s
 echo "flux installed; syncing $(k -n flux-system get gitrepository project42 -o jsonpath='{.spec.url}')"

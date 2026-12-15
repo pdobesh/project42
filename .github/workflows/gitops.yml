@@ -6,12 +6,8 @@ name: gitops
 # without AWS. The app image is the digest in deploy/app, pulled from GHCR.
 
 on:
+  # Every pull request, so "flux" can be a required check.
   pull_request:
-    paths:
-      - "deploy/**"
-      - "tools/flux-install.sh"
-      - "infra/user_data.sh.tftpl"
-      - ".github/workflows/gitops.yml"
   push:
     branches: [main]
     paths:
@@ -122,11 +118,20 @@ jobs:
               || fail "tag-only pod rejected for another reason: $out"
           fi
 
-          # Would the Flux controllers pass Pod Security "restricted"? (dry run: a
-          # warning lists every running pod that would not)
-          out=$(kubectl label --dry-run=server --overwrite ns flux-system \
-            pod-security.kubernetes.io/enforce=restricted 2>&1)
-          [[ "$out" != *Warning* ]] && ok "Flux controllers meet Pod Security restricted" || fail "$out"
+          # flux-system enforces Pod Security "restricted" and the controllers run there.
+          enf=$(kubectl get ns flux-system -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
+          [[ "$enf" == restricted ]] && ok "flux-system enforces Pod Security restricted" || fail "flux-system enforce=$enf"
+
+          # The Kustomization "app" runs as app-reconciler: only its own namespace.
+          sa=system:serviceaccount:flux-system:app-reconciler
+          can() { kubectl auth can-i --as="$sa" "$@" 2>/dev/null; }
+          [[ "$(can create deployments -n app)" == yes ]] && ok "app-reconciler manages Deployments in app" \
+            || fail "app-reconciler cannot manage Deployments in app"
+          for denied in "create clusterrolebindings" "create pods -n kube-system" "patch namespaces" \
+                        "create deployments -n flux-system" "delete validatingadmissionpolicies"; do
+            # shellcheck disable=SC2086
+            [[ "$(can $denied)" == no ]] && ok "app-reconciler denied: $denied" || fail "app-reconciler allowed: $denied"
+          done
 
           exit $FAILED
 

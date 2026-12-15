@@ -1,8 +1,10 @@
 # What Flux syncs: this public repository over HTTPS, branch main, every minute.
 #
 #   flux-system  ./deploy/flux-system  Flux itself and this file (upgrades via git)
-#   policy       ./deploy/policy       digest-only admission policy
-#   app          ./deploy/app          the service; waits for the policy
+#   policy       ./deploy/policy       digest-only admission policy, namespace app,
+#                                      the identity app-reconciler
+#   app          ./deploy/app          the service, applied as app-reconciler (only
+#                                      Deployments and Services in namespace app)
 #
 # prune: objects removed from git are removed from the cluster.
 # wait:  a Kustomization is Ready only when its objects are healthy, so a bad image
@@ -23,6 +25,7 @@ spec:
     /*
     !/deploy/flux-system/
     !/deploy/policy/
+    !/deploy/namespaces/
     !/deploy/app/
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -63,6 +66,8 @@ metadata:
 spec:
   dependsOn:
     - name: policy
+  serviceAccountName: app-reconciler
+  targetNamespace: app
   interval: 10m
   retryInterval: 1m
   path: ./deploy/app
