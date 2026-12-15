@@ -7,7 +7,7 @@
 # taken from the same day, so both run the same Python and the bytecode matches.
 
 # ---------------------------------------------------------------- build
-FROM cgr.dev/chainguard/python:latest-dev@sha256:30371a2658888f072852e17b80b1f4d7e18d70672564643004d8e61027a4f547 AS build
+FROM cgr.dev/chainguard/python:latest-dev@sha256:770967807b8a7425e6e5eddd9ba71209adb4daa43ce42cdc3da798c5fe38e220 AS build
 USER root
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -23,7 +23,7 @@ RUN python -m compileall -q /opt/app
 # ---------------------------------------------------------------- runtime
 # Python and its runtime libraries only: no shell, no package manager, nothing to
 # exec into.
-FROM cgr.dev/chainguard/python:latest@sha256:d6c32247381f39d69ee601d04edf8691c6cf53263623885eeb536311b8c92c2d AS runtime
+FROM cgr.dev/chainguard/python:latest@sha256:e2b394f10b8db6a3c7952c75d9aea097e8137db4c3fe21441e5c51ac015db02c AS runtime
 
 COPY --from=build /opt/app /opt/app
 
