@@ -73,18 +73,27 @@ jobs:
             reconcile.fluxcd.io/requestedAt="$(date +%s)"
           echo "EXPECTED_SHA=$EXPECTED_SHA" >> "$GITHUB_ENV"
 
+      # Flux may first apply main (the source before the patch), so wait for the
+      # revision under test, not just for Ready.
       - name: Flux applies policy and app
         run: |
           for ks in policy app; do
-            if ! kubectl -n flux-system wait "kustomization/$ks" --for=condition=Ready --timeout=300s; then
+            ok=
+            for _ in $(seq 1 100); do
+              rev=$(kubectl -n flux-system get "kustomization/$ks" -o jsonpath='{.status.lastAppliedRevision}')
+              ready=$(kubectl -n flux-system get "kustomization/$ks" \
+                -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
+              if [[ "$rev" == *"sha1:$EXPECTED_SHA" && "$ready" == True ]]; then ok=1; break; fi
+              sleep 3
+            done
+            if [[ -z "$ok" ]]; then
+              echo "$ks: not Ready at $EXPECTED_SHA (revision ${rev:-none}, Ready=${ready:-?})"
               kubectl -n flux-system get gitrepository,kustomization -o wide
               kubectl -n flux-system describe "kustomization/$ks"
               kubectl -n app get pods -o wide 2>/dev/null || true
               exit 1
             fi
-            rev=$(kubectl -n flux-system get "kustomization/$ks" -o jsonpath='{.status.lastAppliedRevision}')
             echo "$ks applied $rev"
-            [[ "$rev" == *"sha1:$EXPECTED_SHA" ]] || { echo "expected revision $EXPECTED_SHA"; exit 1; }
           done
           echo "CONVERGED=$(( $(date +%s) - STARTED ))" >> "$GITHUB_ENV"
 
