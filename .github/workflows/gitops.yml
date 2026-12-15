@@ -110,7 +110,12 @@ jobs:
           ready=$(kubectl -n app get deploy/app -o jsonpath='{.status.readyReplicas}')
           [[ "$ready" == "2" ]] && ok "2 replicas ready" || fail "ready replicas: ${ready:-0}"
 
-          if out=$(kubectl -n app run tag-only --image=ghcr.io/example/app:1.0 --dry-run=server -o name 2>&1); then
+          # A pod that meets Pod Security "restricted", so only the image reference is wrong.
+          tag_pod='{"apiVersion":"v1","kind":"Pod","metadata":{"name":"tag-only","namespace":"app"},
+            "spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001,"seccompProfile":{"type":"RuntimeDefault"}},
+            "containers":[{"name":"c","image":"ghcr.io/example/app:1.0","securityContext":{
+            "allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
+          if out=$(echo "$tag_pod" | kubectl apply --dry-run=server -o name -f - 2>&1); then
             fail "tag-only pod admitted in namespace app: $out"
           else
             [[ "$out" == *digest-only-images* ]] && ok "tag-only pod rejected by the policy Flux applied" \
