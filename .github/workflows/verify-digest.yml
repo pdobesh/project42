@@ -47,8 +47,8 @@ jobs:
           # String values only: CRD schemas also have "image" properties.
           img_of() {
             kubectl kustomize "$1" \
-              | yq -r '.. | select(tag == "!!map" and has("image")) | .image | select(tag == "!!str")' \
-              | sort -u
+              | yq -N -r '.. | select(tag == "!!map" and has("image")) | .image | select(tag == "!!str")' \
+              | grep -vxE -- '---|' | sort -u || true
           }
           bad=0
           err() { echo "::error file=$1/kustomization.yaml::$2"; bad=1; }
