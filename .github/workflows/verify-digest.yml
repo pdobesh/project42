@@ -44,9 +44,11 @@ jobs:
       - name: Images Flux would run
         id: images
         run: |
+          # String values only: CRD schemas also have "image" properties.
           img_of() {
             kubectl kustomize "$1" \
-              | yq -r '.. | select(tag == "!!map" and has("image")) | .image' | sort -u
+              | yq -r '.. | select(tag == "!!map" and has("image")) | .image | select(tag == "!!str")' \
+              | sort -u
           }
           bad=0
           err() { echo "::error file=$1/kustomization.yaml::$2"; bad=1; }
