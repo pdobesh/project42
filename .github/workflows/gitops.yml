@@ -42,32 +42,28 @@ jobs:
         with:
           cluster_name: gitops
 
+      # The sync in git follows main. Here Flux must apply this commit instead. The
+      # change is made in the checkout before the install (not patched afterwards):
+      # the self-managing Kustomization would otherwise re-apply main's sync and race
+      # the patch. It is also suspended, so it never resets the source.
+      - name: Point the sync at this commit
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          f=deploy/flux-system/gotk-sync.yaml
+          if [[ -n "$PR_NUMBER" ]]; then
+            export REF="refs/pull/$PR_NUMBER/head"
+            yq -i '(select(.kind == "GitRepository") | .spec.ref) = {"name": strenv(REF)}' "$f"
+          fi
+          yq -i '(select(.kind == "Kustomization" and .metadata.name == "flux-system") | .spec.suspend) = true' "$f"
+          yq 'select(.kind == "GitRepository") | .spec.ref' "$f"
+          echo "EXPECTED_SHA=$EXPECTED_SHA" >> "$GITHUB_ENV"
+
       - name: Install Flux (same script as the node)
         run: |
           echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
           bash tools/flux-install.sh .
-
-      # The sync in git follows main. Here Flux must apply this commit instead, so
-      # the self-managing Kustomization is suspended (it would reset the source).
-      - name: Point Flux at this commit
-        env:
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          kubectl -n flux-system patch kustomization flux-system --type merge -p '{"spec":{"suspend":true}}'
-          if [[ -n "$PR_NUMBER" ]]; then
-            ref=$(jq -nc --arg n "refs/pull/$PR_NUMBER/head" '{name: $n}')
-          else
-            ref='{"branch":"main"}'
-          fi
-          patch=$(jq -nc --arg url "$REPO_URL" --argjson ref "$ref" '{spec: {url: $url, ref: $ref}}')
-          kubectl -n flux-system patch gitrepository project42 --type json \
-            -p '[{"op":"remove","path":"/spec/ref"}]'
-          kubectl -n flux-system patch gitrepository project42 --type merge -p "$patch"
-          kubectl -n flux-system annotate gitrepository project42 --overwrite \
-            reconcile.fluxcd.io/requestedAt="$(date +%s)"
-          echo "EXPECTED_SHA=$EXPECTED_SHA" >> "$GITHUB_ENV"
 
       # Flux may first apply main (the source before the patch), so wait for the
       # revision under test, not just for Ready.
